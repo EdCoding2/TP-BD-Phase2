@@ -261,7 +261,12 @@ CREATE TABLE Inscription
 );
 GO
 
-
+-- 18. Statistiques:
+CREATE TABLE Statistiques
+(
+    Annee SMALLINT NOT NULL,
+    NbInscriptions INT NOT NULL
+);
 
 
 
@@ -391,6 +396,11 @@ ALTER TABLE Inscription ADD
     CONSTRAINT FK_Inscription_Competition FOREIGN KEY (CompetitionID) REFERENCES Competition(CompetitionID),
     CONSTRAINT FK_Inscription_Joueur FOREIGN KEY (JoueurID) REFERENCES Joueur(JoueurID),
     CONSTRAINT FK_Inscription_Equipe FOREIGN KEY (EquipeID) REFERENCES Equipe(EquipeID);
+
+
+ALTER TABLE Statistiques ADD
+    CONSTRAINT PK_Annee PRIMARY KEY(Annee),
+    CONSTRAINT DF_NbInscriptions DEFAULT 0 FOR NbInscriptions;
 
 -- un joueur (ou une equipe) ne s'inscrit qu'une fois a la meme competition
 -- (index filtres : un UNIQUE normal accepterait un seul NULL)
@@ -637,33 +647,66 @@ BEGIN
         j.JoueurID = d.JoueurID;
 END;
 
-
-
-
-
 -- D2: Lorsque la date d'une competition est modifiee, toutes ses inscriptions (solo et equipes) sont retirees. Sauf si date = pareil.
-CREATE TRIGGER trModifierDateCompetition
+CREATE OR ALTER TRIGGER trModifierDateCompetition
 ON Competition
 AFTER UPDATE
 AS
 BEGIN
-   
-    SELECT @AncienneDate = DateCompetition FROM deleted;
-    SELECT @NouvelleDate = DateCompetition FROM inserted;
-    SELECT @CompID = CompetitionID FROM inserted;
-
-
-    IF @AncienneDate <> @NouvelleDate
-    BEGIN
-        DELETE
-        FROM Inscription as i
-        WHERE i.CompetitionID = @CompID
-    END;
+    DELETE i
+    FROM Inscription AS i
+    INNER JOIN inserted AS ins
+        ON i.CompetitionID = ins.CompetitionID
+    INNER JOIN deleted AS d
+        ON ins.CompetitionID = d.CompetitionID
+    WHERE ins.DateCompetition <> d.DateCompetition;
 END;
 
+/*
+D3: Lorsqu’une inscription solo est ajoutée, la table de statistiques est 
+mise à jour avec le nombre total d’inscriptions pour l’année de la 
+compétition (la ligne de l’année est créée au besoin)
+*/
+CREATE OR ALTER TRIGGER trStatsInscriptions
+ON Inscription
+AFTER INSERT
+AS 
+BEGIN 
+    -- Nombre d'inscriptions solo ajoutées, par année de compétition
+    -- (un INSERT peut contenir plusieurs lignes et plusieurs années)
+    DECLARE @Ajouts TABLE
+    (
+        Annee SMALLINT PRIMARY KEY,
+        Nb INT NOT NULL
+    );
 
+    INSERT INTO @Ajouts (Annee, Nb)
+    SELECT YEAR(c.CompetitionDate), COUNT(*)
+    FROM inserted AS i
+    INNER JOIN Competition AS c
+        ON c.CompetitionID = i.CompetitionID
+    WHERE i.JoueurID IS NOT NULL          -- solo seulement
+    GROUP BY YEAR(c.CompetitionDate);
 
+    -- Rien a faire si aucune inscription solo
+    IF NOT EXISTS (SELECT 1 FROM @Ajouts)
+        RETURN;
 
+    -- Créer la ligne de l'annee au besoin (NbInscriptions = 0 par defaut)
+    INSERT INTO Statistiques (Annee)
+    SELECT a.Annee
+    FROM @Ajouts AS a
+    WHERE NOT EXISTS
+    (
+        SELECT 1
+        FROM Statistiques AS s
+        WHERE s.Annee = a.Annee
+    );
 
--- Lorsqu'une inscription solo est  ajoutee,
-CREATE TRIGGER trStatsInscriptions
+    -- Ajouter les nouvelles inscriptions au total
+    UPDATE s
+    SET s.NbInscriptions = s.NbInscriptions + a.Nb
+    FROM Statistiques AS s
+    INNER JOIN @Ajouts AS a
+        ON a.Annee = s.Annee;
+END;
