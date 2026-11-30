@@ -689,3 +689,103 @@ BEGIN
     );
 END;
 GO
+
+/*Procédures Stockées*/
+ USE Starplayers103;
+ GO 
+
+ --select * from Competition;
+ --Select * from Jeu;
+ select * from Inscription;
+ select * from Joueur;
+ --select * from Pays;
+
+ CREATE PROCEDURE psInscrireJoueurCompetition
+ 	@IdJoueur,
+ 	@IdCompetition
+ AS 
+ BEGIN
+
+    DECLARE @DateNaissanceJoueur DATE;
+    DECLARE @DateCompetition DATE;
+    DECLARE @AgeMajeur INT;
+
+    -- Récupérer la date de naissance et l'âge légal de majorité
+    SELECT
+        @DateNaissanceJoueur = j.JoueurDateNaissance,
+        @AgeMajeur = p.PaysAgeMajeur
+    FROM Joueur AS j
+    INNER JOIN Pays AS p ON p.PaysID = j.PaysID
+    WHERE j.JoueurID = @IdJoueur;
+
+    -- Récupérer la date de la compétition
+    SELECT @DateCompetition = c.CompetitionDate
+    FROM Competition AS c
+    WHERE c.CompetitionID = @IdCompetition;
+
+ 	IF NOT EXISTS(
+ 		SELECT 1
+ 		FROM Joueur AS j
+ 		WHERE j.JoueurID = @IdJoueur
+ 	)
+ 	BEGIN
+        THROW 50001, 'Le joueur n''existe pas dans la table des joueurs', 1;
+ 		--PRINT 'Le joueur ' + CAST(@IdJoueur AS VARCHAR(10)) + ' n''existe pas dans la table des joueurs';
+ 	END;
+
+ 	IF NOT EXISTS(
+ 		SELECT 1
+ 		FROM Competition AS c
+ 		WHERE c.CompetitionID = @IdCompetition
+ 	)
+ 	BEGIN
+ 		THROW 50002, 'La compétition n''existe pas dans la table des compétitions', 1;
+        --PRINT 'La compétition ' + CAST(@IdCompetition AS VARCHAR(10)) + ' n''existe pas dans la table des compétitions';
+ 	END;
+
+ 	IF NOT EXISTS(
+ 		SELECT 1
+ 		FROM Competition AS c
+ 			INNER JOIN Jeu AS j ON c.JeuID = j.JeuID
+		
+ 		WHERE c.CompetitionID = @IdCompetition
+ 			AND j.JeuEstEnEquipe = 0
+ 	)
+ 	BEGIN
+ 		THROW 50003, 'La compétition n''est pas en solo', 1;
+ 		--PRINT 'La compétition ' + CAST(@IdCompetition AS VARCHAR(10)) + ' n''est pas en solo';
+ 	END;
+
+    -- Vérifier si le joueur est majeur à la date de la compétition
+    IF DATEADD(YEAR, @AgeMajeur, @DateNaissanceJoueur) > @DateCompetition
+    BEGIN
+        THROW 50004, 'Le joueur doit être majeur à la date de la compétition.', 1;
+    END;
+ END;
+
+
+ /*
+Brainstorm:
+1. inscrire un joueur à une competition solo:
+a. vérifier si le joueur existe:
+	faire un curseur? une requete sql?
+	une requete sql -> not exists -> on lance une erreur
+b. vérifier si la compétition existe:
+
+c. vérifier si la compétition est en solo:
+
+d. le joueur est majeur à la date de la compétition(il peut être mineur au moment de l’inscription):
+l'age de adulte varie d'un pays à l'autre. Donc, inner join Pays On j.PaysID = p.PaysId.
+
+if 1: on prend sa date de naissance + la date actuelle, on calcule son âge(avec datediff). On vérifie si age = age majeur du pays
+
+
+else if 2: si  datediff(day, sa date de naissance, date d'aujourd'hui) (stocker le résulat dans une variable int) 
+    = 
+
+
+
+e. le joueur n'a aucun conflit d'horaire:
+   1. chercher si pour un joueur x, si une competition a la même date
+   
+*/
