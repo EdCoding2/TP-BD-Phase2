@@ -261,12 +261,16 @@ CREATE TABLE Inscription
 );
 GO
 
--- 18. Statistiques:
-CREATE TABLE Statistiques
+
+-- 18. StatistiqueInscription : nombre d'inscriptions solo par annee (mise a jour par trStatsInscriptions)
+CREATE TABLE StatistiqueInscription
 (
     Annee SMALLINT NOT NULL,
     NbInscriptions INT NOT NULL
 );
+GO
+
+
 
 
 
@@ -397,10 +401,10 @@ ALTER TABLE Inscription ADD
     CONSTRAINT FK_Inscription_Joueur FOREIGN KEY (JoueurID) REFERENCES Joueur(JoueurID),
     CONSTRAINT FK_Inscription_Equipe FOREIGN KEY (EquipeID) REFERENCES Equipe(EquipeID);
 
-
-ALTER TABLE Statistiques ADD
-    CONSTRAINT PK_Annee PRIMARY KEY(Annee),
-    CONSTRAINT DF_NbInscriptions DEFAULT 0 FOR NbInscriptions;
+-- StatistiqueInscription
+ALTER TABLE StatistiqueInscription ADD
+    CONSTRAINT PK_StatistiqueInscription PRIMARY KEY (Annee),
+    CONSTRAINT DF_StatistiqueInscription_Nb DEFAULT 0 FOR NbInscriptions;
 
 -- un joueur (ou une equipe) ne s'inscrit qu'une fois a la meme competition
 -- (index filtres : un UNIQUE normal accepterait un seul NULL)
@@ -476,7 +480,7 @@ GO
 /* 5 Fonctions scalaires */
    
 -- F1 : nombre de joueurs distincts inscrits a au moins une competition (en solo ou au sein d'une equipe) pendant l'annee recue
-CREATE OR ALTER FUNCTION fnNbJoueursInscrits (@Annee INT)
+CREATE FUNCTION fnNbJoueursInscrits (@Annee INT)
 RETURNS INT
 AS
 BEGIN
@@ -508,206 +512,180 @@ END;
 GO
 
 
--- F2 moyenne du nombre d'inscriptions des competitions solo OU equipe (parametre : solo ou equipe);
--- Corrigé
-CREATE OR ALTER FUNCTION dbo.fnMoyenneInscriptions(@EnEquipe TINYINT)
-RETURNS INT
+-- F2 : moyenne du nombre d'inscriptions par competition, pour les competitions solo (0) ou en equipe (1).
+-- Une competition sans inscription compte pour 0 (elle est comptee dans le nombre de competitions).
+CREATE FUNCTION fnMoyenneInscriptionsEquipes (@EnEquipe BIT) -- 0 : solo; 1 : equipe
+RETURNS DECIMAL(6,2)
 AS
 BEGIN
-    DECLARE @resultat INT;
+    DECLARE @nbCompetitions INT;
+    DECLARE @nbInscriptions INT;
+    DECLARE @resultat DECIMAL(6,2);
 
-    IF @EnEquipe = 0
-    BEGIN
-        SELECT @resultat = ROUND(AVG(CAST(NombreInscriptions AS DECIMAL(10,2))), 0)
-        FROM
-        (
-            SELECT COUNT(i.InscriptionID) AS NombreInscriptions
-            FROM Competition AS c
-            INNER JOIN Jeu AS j
-                ON j.JeuID = c.JeuID
-            LEFT JOIN Inscription AS i
-                ON i.CompetitionID = c.CompetitionID
-            WHERE j.JeuEstEnEquipe = 0
-            GROUP BY c.CompetitionID
-        ) AS Inscriptions;
-    END
-    ELSE IF @EnEquipe = 1
-    BEGIN
-        SELECT @resultat = ROUND(AVG(CAST(NombreInscriptions AS DECIMAL(10,2))), 0)
-        FROM
-        (
-            SELECT COUNT(i.InscriptionID) AS NombreInscriptions
-            FROM Competition AS c
-            INNER JOIN Jeu AS j
-                ON j.JeuID = c.JeuID
-            LEFT JOIN Inscription AS i
-                ON i.CompetitionID = c.CompetitionID
-            WHERE j.JeuEstEnEquipe = 1
-            GROUP BY c.CompetitionID
-        ) AS Inscriptions;
-    END
+    -- nombre de competitions du type demande (avec ou sans inscriptions)
+    SELECT @nbCompetitions = COUNT(*)
+    FROM Competition AS c
+    INNER JOIN Jeu AS j ON j.JeuID = c.JeuID
+    WHERE j.JeuEstEnEquipe = @EnEquipe;
+
+    -- nombre d'inscriptions a ces competitions
+    SELECT @nbInscriptions = COUNT(*)
+    FROM Inscription AS i
+    INNER JOIN Competition AS c ON c.CompetitionID = i.CompetitionID
+    INNER JOIN Jeu AS j ON j.JeuID = c.JeuID
+    WHERE j.JeuEstEnEquipe = @EnEquipe;
+
+    IF @nbCompetitions = 0
+        SET @resultat = 0;
     ELSE
-    BEGIN
-        RETURN NULL;
-    END;
+        -- CAST en decimal pour eviter la division entiere
+        SET @resultat = CAST(@nbInscriptions AS DECIMAL(6,2)) / @nbCompetitions;
 
     RETURN @resultat;
 END;
 GO
 
 
--- F3 nom du tournoi avec le plus d'inscriptions pour une annee (solo + equipes; une equipe = une inscription) ; param annee
--- Corrigé
-CREATE OR ALTER FUNCTION fnTournoiPlusInscriptions (@annee INT)
+-- F3 : nom du tournoi qui a le plus d'inscriptions pendant l'annee recue
+-- (solo + equipes; une equipe compte pour une inscription)
+CREATE FUNCTION fnTournoiPlusInscriptions (@Annee INT)
 RETURNS VARCHAR(100)
 AS
 BEGIN
     DECLARE @resultat VARCHAR(100);
 
-    SELECT TOP 1 @resultat =  t.TournoiNom
-        FROM Tournoi as t
-        INNER JOIN Competition as c ON c.TournoiID = t.TournoiID
-        INNER JOIN Inscription as i ON c.CompetitionID = i.CompetitionID
-        WHERE YEAR(CompetitionDate) = @annee
-        GROUP BY t.TournoiNom;
+    SELECT TOP 1 @resultat = t.TournoiNom
+    FROM Tournoi AS t
+    INNER JOIN Competition AS c ON c.TournoiID = t.TournoiID
+    INNER JOIN Inscription AS i ON i.CompetitionID = c.CompetitionID
+    WHERE YEAR(c.CompetitionDate) = @Annee
+    GROUP BY t.TournoiID, t.TournoiNom
+    ORDER BY COUNT(*) DESC;
 
     RETURN @resultat;
 END;
 GO
+
 
 
 
 
 /* 6 Fonctions de table */
 
--- F4: Les joueurs de l'equipe dont le nom est recu
--- Corrigé
-CREATE OR ALTER FUNCTION fnMembresEquipe (@EquipeNom VARCHAR(100))
+-- F4 : les joueurs membres de l'equipe dont le nom est recu
+CREATE FUNCTION fnMembresEquipe (@EquipeNom VARCHAR(100))
 RETURNS TABLE
 AS
 RETURN
 (
-    SELECT  j.JoueurPseudo, 
-            j.JoueurNom, 
-            j.JoueurPrenom, 
-            j.JoueurCourriel, 
-            e.EquipeNom 
-    from Joueur as j
-        INNER JOIN Equipe as e ON j.EquipeID = e.EquipeID
+    SELECT j.JoueurID, j.JoueurPseudo, j.JoueurNom, j.JoueurPrenom, j.JoueurCourriel, e.EquipeNom
+    FROM Joueur AS j
+    INNER JOIN Equipe AS e ON e.EquipeID = j.EquipeID
     WHERE e.EquipeNom = @EquipeNom
 );
+GO
 
 
--- F5: Trouver le nom du tournoi et son nombre d'inscriptions en fonction d'un paramètre( tournoiID) 
-
--- pour UN tournoi avec son id en parametre, trouver nombre d'insriptions (null/0 inclus)
---Corrigé
-CREATE OR ALTER FUNCTION fnInscriptionsParTournoi (@TournoiID INT)
+-- F5 : pour le tournoi recu (son id), son nom et son nombre d'inscriptions (0 si aucune inscription)
+-- LEFT JOIN + COUNT(i.InscriptionID) : un tournoi sans inscription retourne 0 au lieu de rien
+CREATE FUNCTION fnInscriptionsParTournoi (@TournoiID INT)
 RETURNS TABLE
 AS
 RETURN
 (
-    SELECT t.TournoiID, COUNT(*) as NombreInscriptions
-    FROM Tournoi as t
-    INNER JOIN Competition as c ON c.TournoiID = t.TournoiID
-    INNER JOIN Inscription as i ON c.CompetitionID = i.CompetitionID
-    where t.TournoiID = @TournoiID 
-        AND @TournoiID > 0
-    Group by t.TournoiID
+    SELECT t.TournoiID, t.TournoiNom, COUNT(i.InscriptionID) AS NombreInscriptions
+    FROM Tournoi AS t
+    LEFT JOIN Competition AS c ON c.TournoiID = t.TournoiID
+    LEFT JOIN Inscription AS i ON i.CompetitionID = c.CompetitionID
+    WHERE t.TournoiID = @TournoiID
+    GROUP BY t.TournoiID, t.TournoiNom
 );
 GO
+
 
 
 
 
 /* 7 Declencheurs */
 
--- D1: Lorsqu'un joueur est supprime, il est d'abord retire de toutes les equipes dont il fait partie.
--- Corrigé
-CREATE OR ALTER TRIGGER trSupprimerJoueur
+-- D1 : lorsqu'un joueur est supprime, il est d'abord retire de son equipe, puis supprime.
+-- INSTEAD OF : un AFTER DELETE ne s'execute pas si une cle etrangere bloque la suppression.
+-- Un chef d'equipe est refuse : ChefID est obligatoire dans Equipe, il faut d'abord changer de chef.
+CREATE TRIGGER trSupprimerJoueur
 ON Joueur
 INSTEAD OF DELETE
 AS
 BEGIN
-    UPDATE j
+    IF EXISTS (SELECT 1 FROM Equipe WHERE ChefID IN (SELECT JoueurID FROM deleted))
+    BEGIN
+        ROLLBACK TRANSACTION;
+        THROW 50001, 'Impossible de supprimer un chef d''equipe. Il faut d''abord nommer un autre chef.', 1;
+    END;
+
+    -- retirer les joueurs de leur equipe
+    UPDATE Joueur
     SET EquipeID = NULL
-    FROM Joueur as j 
-    INNER JOIN deleted as d ON
-        d.JoueurID = j.JoueurID;
+    WHERE JoueurID IN (SELECT JoueurID FROM deleted);
 
-    UPDATE e
-    SET ChefID = NULL
-    FROM Equipe AS e 
-    INNER JOIN deleted AS d ON
-        e.ChefID = d.JoueurID;
-
-    DELETE j
-    FROM Joueur AS j
-    INNER JOIN deleted AS d ON
-        j.JoueurID = d.JoueurID;
+    -- supprimer les joueurs
+    DELETE FROM Joueur
+    WHERE JoueurID IN (SELECT JoueurID FROM deleted);
 END;
+GO
 
--- D2: Lorsque la date d'une competition est modifiee, toutes ses inscriptions (solo et equipes) sont retirees. Sauf si date = pareil.
-CREATE OR ALTER TRIGGER trModifierDateCompetition
+
+-- D2 : lorsque la date d'une competition est modifiee, toutes ses inscriptions (solo et equipes) sont retirees.
+-- Aucun effet si la date reste la meme (on compare inserted et deleted).
+-- Fonctionne aussi si plusieurs competitions sont modifiees en une seule instruction.
+CREATE TRIGGER trModifierDateCompetition
 ON Competition
 AFTER UPDATE
 AS
 BEGIN
-    DELETE i
-    FROM Inscription AS i
-    INNER JOIN inserted AS ins
-        ON i.CompetitionID = ins.CompetitionID
-    INNER JOIN deleted AS d
-        ON ins.CompetitionID = d.CompetitionID
-    WHERE ins.DateCompetition <> d.DateCompetition;
+    DELETE FROM Inscription
+    WHERE CompetitionID IN
+    (
+        SELECT i.CompetitionID
+        FROM inserted AS i
+        INNER JOIN deleted AS d ON d.CompetitionID = i.CompetitionID
+        WHERE i.CompetitionDate <> d.CompetitionDate
+    );
 END;
 GO
-/*
-D3: Lorsqu’une inscription solo est ajoutée, la table de statistiques est 
-mise à jour avec le nombre total d’inscriptions pour l’année de la 
-compétition (la ligne de l’année est créée au besoin)
-*/
-CREATE OR ALTER TRIGGER trStatsInscriptions
+
+
+-- D3 : lorsqu'une inscription solo est ajoutee, le nombre d'inscriptions de l'annee
+-- de la competition est augmente dans StatistiqueInscription (la ligne de l'annee est creee au besoin).
+-- Fonctionne aussi si plusieurs inscriptions sont ajoutees en une seule instruction.
+CREATE TRIGGER trStatsInscriptions
 ON Inscription
 AFTER INSERT
-AS 
-BEGIN 
-    -- Nombre d'inscriptions solo ajoutées, par année de compétition
-    -- (un INSERT peut contenir plusieurs lignes et plusieurs années)
-    DECLARE @Ajouts TABLE
-    (
-        Annee SMALLINT PRIMARY KEY,
-        Nb INT NOT NULL
-    );
-
-    INSERT INTO @Ajouts (Annee, Nb)
-    SELECT YEAR(c.CompetitionDate), COUNT(*)
+AS
+BEGIN
+    -- creer la ligne de l'annee si elle n'existe pas encore (NbInscriptions = 0 par defaut)
+    INSERT INTO StatistiqueInscription (Annee)
+    SELECT DISTINCT YEAR(c.CompetitionDate)
     FROM inserted AS i
-    INNER JOIN Competition AS c
-        ON c.CompetitionID = i.CompetitionID
-    WHERE i.JoueurID IS NOT NULL          -- solo seulement
-    GROUP BY YEAR(c.CompetitionDate);
+    INNER JOIN Competition AS c ON c.CompetitionID = i.CompetitionID
+    WHERE i.JoueurID IS NOT NULL
+      AND YEAR(c.CompetitionDate) NOT IN (SELECT Annee FROM StatistiqueInscription);
 
-    -- Rien a faire si aucune inscription solo
-    IF NOT EXISTS (SELECT 1 FROM @Ajouts)
-        RETURN;
-
-    -- Créer la ligne de l'annee au besoin (NbInscriptions = 0 par defaut)
-    INSERT INTO Statistiques (Annee)
-    SELECT a.Annee
-    FROM @Ajouts AS a
-    WHERE NOT EXISTS
+    -- ajouter les nouvelles inscriptions solo au total de leur annee
+    UPDATE StatistiqueInscription
+    SET NbInscriptions = NbInscriptions +
     (
-        SELECT 1
-        FROM Statistiques AS s
-        WHERE s.Annee = a.Annee
+        SELECT COUNT(*)
+        FROM inserted AS i
+        INNER JOIN Competition AS c ON c.CompetitionID = i.CompetitionID
+        WHERE i.JoueurID IS NOT NULL
+          AND YEAR(c.CompetitionDate) = StatistiqueInscription.Annee
+    )
+    WHERE Annee IN
+    (
+        SELECT YEAR(c.CompetitionDate)
+        FROM inserted AS i
+        INNER JOIN Competition AS c ON c.CompetitionID = i.CompetitionID
+        WHERE i.JoueurID IS NOT NULL
     );
-
-    -- Ajouter les nouvelles inscriptions au total
-    UPDATE s
-    SET s.NbInscriptions = s.NbInscriptions + a.Nb
-    FROM Statistiques AS s
-    INNER JOIN @Ajouts AS a
-        ON a.Annee = s.Annee;
 END;
 GO
