@@ -772,4 +772,66 @@ BEGIN
 END;
 GO
    
-*/
+-- P2 : ajoute un joueur a une equipe.
+-- La nationalite de l'equipe est celle de ses joueurs (on prend le pays de son chef).
+CREATE PROCEDURE psAjouterJoueurEquipe
+    @IdJoueur INT,
+    @IdEquipe INT
+AS
+BEGIN
+    DECLARE @Pseudo VARCHAR(100);
+    DECLARE @PaysJoueur SMALLINT;
+    DECLARE @EquipeActuelle INT;
+    DECLARE @EquipeNom VARCHAR(100);
+    DECLARE @PaysEquipe SMALLINT;
+    DECLARE @CompetitionDateSolo DATE;
+    
+
+    -- 1. le joueur et l'equipe existent, et le joueur n'est pas deja membre de l'equipe
+    IF NOT EXISTS (SELECT 1 FROM Joueur WHERE JoueurID = @IdJoueur)
+        THROW 50201, 'Ajout refuse : le joueur n''existe pas.', 1;
+
+    IF NOT EXISTS (SELECT 1 FROM Equipe WHERE EquipeID = @IdEquipe)
+        THROW 50202, 'Ajout refuse : l''equipe n''existe pas.', 1;
+
+    SELECT @Pseudo = JoueurPseudo, @PaysJoueur = PaysID, @EquipeActuelle = EquipeID
+    FROM Joueur
+    WHERE JoueurID = @IdJoueur;
+
+    IF @EquipeActuelle = @IdEquipe
+        THROW 50203, 'Ajout refuse : le joueur fait deja partie de cette equipe.', 1;
+
+    -- 2. le joueur a la meme nationalite que l'equipe
+    SELECT @EquipeNom = e.EquipeNom, @PaysEquipe = j.PaysID
+    FROM Equipe AS e
+    INNER JOIN Joueur AS j ON j.JoueurID = e.ChefID
+    WHERE e.EquipeID = @IdEquipe;
+
+    IF @PaysJoueur <> @PaysEquipe
+        THROW 50204, 'Ajout refuse : le joueur n''a pas la meme nationalite que l''equipe.', 1;
+
+    -- 3. conflit d'horaire : une competition de l'equipe a lieu a une date ou le joueur est deja inscrit (en solo ou avec une autre equipe)
+    SELECT @CompetitionDateSolo = c.CompetitionDate
+    FROM Inscription AS i
+    INNER JOIN Competition AS c ON c.CompetitionID = i.CompetitionID
+    WHERE i.JoueurID = @IdJoueur
+        OR i.EquipeID = @EquipeActuelle
+    
+    IF EXISTS
+    (
+        SELECT 1
+        FROM Inscription AS ie
+        INNER JOIN Competition AS ce ON ce.CompetitionID = ie.CompetitionID
+        WHERE ie.EquipeID = @IdEquipe
+          AND ce.CompetitionDate IN ( @CompetitionDateSolo )
+    )
+        THROW 50205, 'Ajout refuse : conflit d''horaire entre les competitions de l''equipe et celles du joueur.', 1;
+
+    -- toutes les validations sont reussies
+    UPDATE Joueur
+    SET EquipeID = @IdEquipe
+    WHERE JoueurID = @IdJoueur;
+
+    PRINT 'Ajout reussi : ' + @Pseudo + ' fait maintenant partie de l''equipe ' + @EquipeNom + '.';
+END;
+GO
