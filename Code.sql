@@ -691,16 +691,7 @@ END;
 GO
 
 /*Procédures Stockées*/
- USE Starplayers103;
- GO 
-
- --select * from Competition;
- --Select * from Jeu;
- select * from Inscription;
- select * from Joueur;
- --select * from Pays;
-
- CREATE PROCEDURE psInscrireJoueurCompetition
+CREATE PROCEDURE psInscrireJoueurCompetition
  	@IdJoueur,
  	@IdCompetition
  AS 
