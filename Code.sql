@@ -835,3 +835,67 @@ BEGIN
     PRINT 'Ajout reussi : ' + @Pseudo + ' fait maintenant partie de l''equipe ' + @EquipeNom + '.';
 END;
 GO
+
+
+
+
+
+/* 9 Elements de securite */
+
+-- Les connexions sont des objets du serveur : elles se gerent dans master.
+USE master;
+GO
+
+-- Supprimer les connexions si elles existent deja (script reexecutable).
+-- Les utilisateurs de la base ont deja ete supprimes avec l'ancienne base Starplayers.
+IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'sp_Concepteur')
+    DROP LOGIN sp_Concepteur;
+
+IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'sp_Lecteur')
+    DROP LOGIN sp_Lecteur;
+GO
+
+-- Connexions
+CREATE LOGIN sp_Concepteur
+    WITH PASSWORD = 'Sp_Conception1',
+    DEFAULT_DATABASE = Starplayers;
+
+CREATE LOGIN sp_Lecteur
+    WITH PASSWORD = 'Sp_Lecture1',
+    DEFAULT_DATABASE = Starplayers;
+GO
+
+
+-- sp_Concepteur : creer des bases de donnees sur le serveur (droit de niveau serveur)
+GRANT CREATE ANY DATABASE TO sp_Concepteur;
+GO
+
+
+USE Starplayers;
+GO
+
+-- Utilisateurs de la base Starplayers
+CREATE USER sp_Concepteur FOR LOGIN sp_Concepteur;
+CREATE USER sp_Lecteur FOR LOGIN sp_Lecteur;
+GO
+
+-- sp_Concepteur : creer des tables dans Starplayers
+-- (SQL Server demande aussi le droit ALTER sur le schema dans lequel la table est creee)
+GRANT CREATE TABLE TO sp_Concepteur;
+GRANT ALTER ON SCHEMA::dbo TO sp_Concepteur;
+
+-- sp_Lecteur : consulter les vues (SELECT)
+GRANT SELECT ON dbo.vCompetitionsAnneeCourante TO sp_Lecteur;
+GRANT SELECT ON dbo.vJoueursSansEquipe TO sp_Lecteur;
+GRANT SELECT ON dbo.vEquipesNonInscrites TO sp_Lecteur;
+GRANT SELECT ON dbo.vTournoisPlusDe3Competitions TO sp_Lecteur;
+
+-- sp_Lecteur : utiliser les fonctions scalaires (EXECUTE)
+GRANT EXECUTE ON dbo.fnNbJoueursInscrits TO sp_Lecteur;
+GRANT EXECUTE ON dbo.fnMoyenneInscriptionsEquipes TO sp_Lecteur;
+GRANT EXECUTE ON dbo.fnTournoiPlusInscriptions TO sp_Lecteur;
+
+-- sp_Lecteur : utiliser les fonctions de table (SELECT)
+GRANT SELECT ON dbo.fnMembresEquipe TO sp_Lecteur;
+GRANT SELECT ON dbo.fnInscriptionsParTournoi TO sp_Lecteur;
+GO
