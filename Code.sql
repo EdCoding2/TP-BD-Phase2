@@ -553,7 +553,7 @@ BEGIN
 
     RETURN @resultat;
 END;
-
+GO
 
 
 -- F3 nom du tournoi avec le plus d'inscriptions pour une annee (solo + equipes; une equipe = une inscription) ; param annee
@@ -573,7 +573,7 @@ BEGIN
 
     RETURN @resultat;
 END;
-
+GO
 
 
 
@@ -615,7 +615,7 @@ RETURN
         AND @TournoiID > 0
     Group by t.TournoiID
 );
-
+GO
 
 
 
@@ -661,7 +661,7 @@ BEGIN
         ON ins.CompetitionID = d.CompetitionID
     WHERE ins.DateCompetition <> d.DateCompetition;
 END;
-
+GO
 /*
 D3: Lorsqu’une inscription solo est ajoutée, la table de statistiques est 
 mise à jour avec le nombre total d’inscriptions pour l’année de la 
@@ -710,3 +710,4 @@ BEGIN
     INNER JOIN @Ajouts AS a
         ON a.Annee = s.Annee;
 END;
+GO
