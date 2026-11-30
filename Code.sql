@@ -690,93 +690,86 @@ BEGIN
 END;
 GO
 
-/*Procédures Stockées*/
+
+	
+/* 8 Procedures stockees */
+
+-- P1 : inscrit un joueur a une competition solo.
+-- Toutes les validations sont faites avant l'insertion; en cas de refus, THROW arrete la procedure.
 CREATE PROCEDURE psInscrireJoueurCompetition
- 	@IdJoueur,
- 	@IdCompetition
- AS 
- BEGIN
-
-    DECLARE @DateNaissanceJoueur DATE;
+    @IdJoueur INT,
+    @IdCompetition INT
+AS
+BEGIN
+    DECLARE @Pseudo VARCHAR(100);
+    DECLARE @DateNaissance DATE;
+    DECLARE @EquipeID INT;
     DECLARE @DateCompetition DATE;
-    DECLARE @AgeMajeur INT;
+    DECLARE @TournoiID INT;
+    DECLARE @EnEquipe BIT;
 
-    -- Récupérer la date de naissance et l'âge légal de majorité
-    SELECT
-        @DateNaissanceJoueur = j.JoueurDateNaissance,
-        @AgeMajeur = p.PaysAgeMajeur
-    FROM Joueur AS j
-    INNER JOIN Pays AS p ON p.PaysID = j.PaysID
-    WHERE j.JoueurID = @IdJoueur;
+    -- 1. le joueur et la competition existent, et la competition est solo
+    IF NOT EXISTS (SELECT 1 FROM Joueur WHERE JoueurID = @IdJoueur)
+        THROW 50101, 'Inscription refusee : le joueur n''existe pas.', 1;
 
-    -- Récupérer la date de la compétition
-    SELECT @DateCompetition = c.CompetitionDate
+    IF NOT EXISTS (SELECT 1 FROM Competition WHERE CompetitionID = @IdCompetition)
+        THROW 50102, 'Inscription refusee : la competition n''existe pas.', 1;
+
+    SELECT @Pseudo = JoueurPseudo, @DateNaissance = JoueurDateNaissance, @EquipeID = EquipeID
+    FROM Joueur
+    WHERE JoueurID = @IdJoueur;
+
+    SELECT @DateCompetition = c.CompetitionDate, @TournoiID = c.TournoiID, @EnEquipe = j.JeuEstEnEquipe
     FROM Competition AS c
+    INNER JOIN Jeu AS j ON j.JeuID = c.JeuID
     WHERE c.CompetitionID = @IdCompetition;
 
- 	IF NOT EXISTS(
- 		SELECT 1
- 		FROM Joueur AS j
- 		WHERE j.JoueurID = @IdJoueur
- 	)
- 	BEGIN
-        THROW 50001, 'Le joueur n''existe pas dans la table des joueurs', 1;
- 		--PRINT 'Le joueur ' + CAST(@IdJoueur AS VARCHAR(10)) + ' n''existe pas dans la table des joueurs';
- 	END;
+    IF @EnEquipe = 1
+        THROW 50103, 'Inscription refusee : cette competition est une competition en equipe.', 1;
 
- 	IF NOT EXISTS(
- 		SELECT 1
- 		FROM Competition AS c
- 		WHERE c.CompetitionID = @IdCompetition
- 	)
- 	BEGIN
- 		THROW 50002, 'La compétition n''existe pas dans la table des compétitions', 1;
-        --PRINT 'La compétition ' + CAST(@IdCompetition AS VARCHAR(10)) + ' n''existe pas dans la table des compétitions';
- 	END;
+    -- 2. le joueur a 18 ans le jour de la competition (date d'anniversaire exacte)
+    IF DATEADD(YEAR, 18, @DateNaissance) > @DateCompetition
+        THROW 50104, 'Inscription refusee : le joueur n''est pas majeur a la date de la competition.', 1;
 
- 	IF NOT EXISTS(
- 		SELECT 1
- 		FROM Competition AS c
- 			INNER JOIN Jeu AS j ON c.JeuID = j.JeuID
-		
- 		WHERE c.CompetitionID = @IdCompetition
- 			AND j.JeuEstEnEquipe = 0
- 	)
- 	BEGIN
- 		THROW 50003, 'La compétition n''est pas en solo', 1;
- 		--PRINT 'La compétition ' + CAST(@IdCompetition AS VARCHAR(10)) + ' n''est pas en solo';
- 	END;
+    -- 3. conflit d'horaire : deja inscrit a la meme date, en solo ou avec son equipe
+    IF EXISTS
+    (
+        SELECT 1
+        FROM Inscription AS i
+        INNER JOIN Competition AS c ON c.CompetitionID = i.CompetitionID
+        WHERE c.CompetitionDate = @DateCompetition
+          AND (i.JoueurID = @IdJoueur OR i.EquipeID = @EquipeID)
+    )
+        THROW 50105, 'Inscription refusee : le joueur est deja inscrit a une competition a cette date.', 1;
 
-    -- Vérifier si le joueur est majeur à la date de la compétition
-    IF DATEADD(YEAR, @AgeMajeur, @DateNaissanceJoueur) > @DateCompetition
-    BEGIN
-        THROW 50004, 'Le joueur doit être majeur à la date de la compétition.', 1;
-    END;
- END;
+    -- 4. le joueur n'est pas banni pour l'annee de la competition
+    IF EXISTS
+    (
+        SELECT 1
+        FROM Infraction
+        WHERE JoueurID = @IdJoueur
+          AND InfractionType = 'Bannissement'
+          AND YEAR(InfractionDate) = YEAR(@DateCompetition)
+    )
+        THROW 50106, 'Inscription refusee : le joueur est banni pour l''annee de la competition.', 1;
 
+    -- 5. le joueur a une machine enregistree pour le tournoi de la competition
+    IF NOT EXISTS
+    (
+        SELECT 1
+        FROM EnregistrementMachine
+        WHERE JoueurID = @IdJoueur
+          AND TournoiID = @TournoiID
+    )
+        THROW 50107, 'Inscription refusee : le joueur n''a pas de machine enregistree pour ce tournoi.', 1;
 
- /*
-Brainstorm:
-1. inscrire un joueur à une competition solo:
-a. vérifier si le joueur existe:
-	faire un curseur? une requete sql?
-	une requete sql -> not exists -> on lance une erreur
-b. vérifier si la compétition existe:
+    -- toutes les validations sont reussies
+    INSERT INTO Inscription (CompetitionID, JoueurID)
+    VALUES (@IdCompetition, @IdJoueur);
 
-c. vérifier si la compétition est en solo:
-
-d. le joueur est majeur à la date de la compétition(il peut être mineur au moment de l’inscription):
-l'age de adulte varie d'un pays à l'autre. Donc, inner join Pays On j.PaysID = p.PaysId.
-
-if 1: on prend sa date de naissance + la date actuelle, on calcule son âge(avec datediff). On vérifie si age = age majeur du pays
-
-
-else if 2: si  datediff(day, sa date de naissance, date d'aujourd'hui) (stocker le résulat dans une variable int) 
-    = 
-
-
-
-e. le joueur n'a aucun conflit d'horaire:
-   1. chercher si pour un joueur x, si une competition a la même date
+    PRINT 'Inscription reussie : ' + @Pseudo + ' est inscrit a la competition '
+        + CAST(@IdCompetition AS VARCHAR(10)) + ' du ' + CONVERT(VARCHAR(10), @DateCompetition, 120) + '.';
+END;
+GO
    
 */
